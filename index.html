@@ -1,0 +1,127 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Поддержать стрим</title>
+<style>
+*{box-sizing:border-box;margin:0}
+body{font-family:"Segoe UI",system-ui,sans-serif;background:#24163a;color:#fff;min-height:100vh;display:grid;place-items:center;padding:20px}
+main{width:100%;max-width:460px}
+h1{font-size:2rem}
+.sub{color:#c6b8dd;margin:6px 0 20px}
+.box{background:#fff;color:#24163a;border-radius:18px;padding:22px;border-top:8px solid #ff9f1c}
+.sums{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+button,input,textarea{font:inherit;border-radius:10px;border:2px solid #ddd5ea;padding:11px;width:100%}
+.sums button{background:#fff;cursor:pointer;font-weight:700}
+.sums button.on{background:#24163a;border-color:#24163a;color:#fff}
+label{display:block;font-weight:600;margin:14px 0 6px}
+#send{margin-top:18px;background:#ff9f1c;border:0;font-weight:800;cursor:pointer}
+#send:disabled{opacity:.55;cursor:wait}
+:focus-visible{outline:3px solid #7b4dff}
+#status{text-align:center;margin-top:12px;min-height:1.4em}
+</style>
+</head>
+<body>
+<main>
+  <h1>Поддержать стрим</h1>
+  <p class="sub">Донат виртуальный и бесплатный: деньги не списываются.</p>
+  <form class="box" id="form">
+    <div class="sums" id="sums">
+      <button type="button" data-v="50">50 ₽</button>
+      <button type="button" data-v="100" class="on">100 ₽</button>
+      <button type="button" data-v="500">500 ₽</button>
+      <button type="button" data-v="1000">1000 ₽</button>
+      <button type="button" data-v="5000">5000 ₽</button>
+      <input id="custom" type="number" min="1" max="1000000" step="1" placeholder="Своя" aria-label="Своя сумма">
+    </div>
+    <label for="name">Ник</label>
+    <input id="name" maxlength="25" required>
+    <label for="msg">Сообщение</label>
+    <textarea id="msg" maxlength="150" rows="3"></textarea>
+    <button id="send">Отправить донат</button>
+    <p id="status" role="status"></p>
+  </form>
+</main>
+
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-database-compat.js"></script>
+<script>
+// ===== ВСТАВЬТЕ СВОИ ДАННЫЕ =====
+const firebaseConfig = {
+  apiKey: "ВАШ_API_KEY",
+  databaseURL: "https://ВАШ-ПРОЕКТ-default-rtdb.firebaseio.com",
+  projectId: "ВАШ-ПРОЕКТ"
+};
+const BOT_TOKEN = "ВАШ_BOT_TOKEN"; // токен от @BotFather
+const CHAT_ID = "ВАШ_CHAT_ID";     // ваш chat id
+// ================================
+
+const COOLDOWN = 15000;
+// Свой базовый список начал слов. Дополняйте под свой канал.
+const BANNED = ["пидор","пидар","пидр","педик","нигер","ниггер","черномаз","черножоп","хач","жид","хохол","хохл","москал","даун","дебил","аутист","куколд","simp","incel","nigg","fagg","retard","trann","kike"];
+
+const $ = id => document.getElementById(id);
+let amount = 100, db;
+try { firebase.initializeApp(firebaseConfig); db = firebase.database(); }
+catch (e) { $("status").textContent = "Не настроен Firebase: проверьте firebaseConfig."; }
+
+function isBanned(text) {
+  const map = {a:"а",e:"е",o:"о",p:"р",c:"с",x:"х",y:"у",k:"к"};
+  const words = text.toLowerCase().replace(/ё/g,"е").split(/[^a-zа-я0-9]+/);
+  // склеиваем разбитые по буквам слова: "д а у н"
+  words.push(...(words.map(w => w.length === 1 ? w : " ").join("").split(" ")));
+  return words.some(w => {
+    const ru = /[а-я]/.test(w) ? w.replace(/[aeopcxyk]/g, c => map[c]) : w;
+    return BANNED.some(b => ru.startsWith(b));
+  });
+}
+
+function pick(btn) {
+  document.querySelectorAll("#sums button").forEach(b => b.classList.toggle("on", b === btn));
+}
+$("sums").onclick = e => {
+  if (!e.target.dataset.v) return;
+  amount = +e.target.dataset.v; $("custom").value = ""; pick(e.target);
+};
+$("custom").oninput = () => { amount = +$("custom").value; pick(null); };
+
+function left() { return COOLDOWN - (Date.now() - +(localStorage.getItem("lastDonate") || 0)); }
+function tick() {
+  const ms = left();
+  $("send").disabled = ms > 0;
+  $("send").textContent = ms > 0 ? `Подождите ${Math.ceil(ms/1000)} с` : "Отправить донат";
+  if (ms > 0) setTimeout(tick, 500);
+}
+tick();
+
+function notify(d) {
+  return fetch(`https://api.telegram.org/bot${BOT_TOKEN}/sendMessage`, {
+    method: "POST",
+    body: new URLSearchParams({chat_id: CHAT_ID, text: `Новый донат (виртуальный)\n${d.name}: ${d.amount} ₽\n${d.message}`})
+  }).catch(err => console.warn("Telegram:", err));
+}
+
+$("form").onsubmit = async e => {
+  e.preventDefault();
+  const name = $("name").value.trim(), message = $("msg").value.trim();
+  const say = t => $("status").textContent = t;
+  if (!db || left() > 0) return;
+  if (!name) return say("Введите ник.");
+  if (!Number.isInteger(amount) || amount < 1 || amount > 1000000) return say("Сумма: целое число от 1 до 1 000 000.");
+  if (isBanned(name) || isBanned(message)) return say("Есть запрещённое слово. Измените текст.");
+  $("send").disabled = true;
+  try {
+    await db.ref("donations").push({name, amount, message, ts: firebase.database.ServerValue.TIMESTAMP});
+    localStorage.setItem("lastDonate", Date.now());
+    notify({name, amount, message});
+    $("msg").value = "";
+    say("Донат отправлен!");
+  } catch (err) {
+    say("Не отправилось. Проверьте правила базы и интернет.");
+  }
+  tick();
+};
+</script>
+</body>
+</html>
